@@ -24,3 +24,12 @@ src/x86/      kernel: boot.s, GDT/IDT/PIC/PIT, PS/2, ATA, RTC, framebuffer, heap
 src/x86/libk/ freestanding libc (string, malloc, printf incl. %g, rand, fmod)
 ```
 
+![Quartz](doc/screenshot.png)
+
+
+### Related repositories
+
+- QuartzVM [Quartz](https://github.com/lanarka/quartz)
+
+- Meteor - Programming language for Quartz   [Meteor](https://github.com/lanarka/meteor)
+
