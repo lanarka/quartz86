@@ -51,6 +51,9 @@ struct RunCtx {
     uint8_t  *gfx;                       // RGBA, screen_w*screen_h*4
     Cell     *cells;
     uint8_t  *vm_dirty;                  // per VM pixel row
+    uint32_t *row_sig;                   // signature of each VM row as last presented (skip identical repaints)
+    uint32_t  tsig[64];                  // per-present cache of text-row signatures
+    uint8_t   tsig_ok[64];
     int       cur_enabled, cur_x, cur_y, cur_blink_on;
     uint64_t  last_blink;
     int       fps;
@@ -157,13 +160,14 @@ static void compute_geometry(RunCtx *rt) {
 static int alloc_video(RunCtx *rt, int mode) {
     int w, h, cols, rows;
     if (!runtime_video_mode_dims(mode, &w, &h, &cols, &rows)) return 0;
-    free(rt->gfx); free(rt->cells); free(rt->vm_dirty); free(rt->vline); free(rt->xline);
+    free(rt->gfx); free(rt->cells); free(rt->vm_dirty); free(rt->vline); free(rt->xline); free(rt->row_sig);
+    rt->row_sig = calloc((size_t)h, 4);
     rt->gfx = calloc((size_t)w * h, 4);
     rt->cells = malloc((size_t)cols * rows * sizeof(Cell));
     rt->vm_dirty = calloc((size_t)h, 1);
     rt->vline = malloc((size_t)w * 4);
     rt->xline = malloc((size_t)rt->fb.width * 4);
-    if (!rt->gfx || !rt->cells || !rt->vm_dirty || !rt->vline || !rt->xline) return 0;
+    if (!rt->gfx || !rt->cells || !rt->vm_dirty || !rt->vline || !rt->xline || !rt->row_sig) return 0;
     rt->video_mode = (uint8_t)mode;
     rt->screen_w = (uint16_t)w; rt->screen_h = (uint16_t)h; rt->cols = cols; rt->rows = rows;
     for (int i = 0; i < cols * rows; i++) cell_reset(&rt->cells[i]);
@@ -200,7 +204,7 @@ RunCtx *runtime_create(const fb_info_t *fb, int video_mode, ScaleMode smode, flo
 
 void runtime_destroy(RunCtx *rt) {
     if (!rt) return;
-    free(rt->gfx); free(rt->cells); free(rt->vm_dirty); free(rt->vline); free(rt->xline);
+    free(rt->gfx); free(rt->cells); free(rt->vm_dirty); free(rt->vline); free(rt->xline); free(rt->row_sig);
     free(rt->xmap); free(rt->ymap); free(rt->pline); free(rt->phys_dirty);
     free(rt);
 }
@@ -351,6 +355,30 @@ static void draw_pointer_row(RunCtx *rt, int py, uint32_t *line) {
     }
 }
 
+// Cheap content signatures. Programs often clear and redraw identical content every frame; comparing
+// a row's signature with what is already on screen avoids recomposing (and re-uploading) it.
+static uint32_t text_row_sig(RunCtx *rt, int cy) {
+    if (rt->tsig_ok[cy]) return rt->tsig[cy];
+    uint32_t h = 2166136261u;
+    const Cell *c = &rt->cells[cy * rt->cols];
+    for (int i = 0; i < rt->cols; i++, c++) {
+        h = (h ^ (uint32_t)(int32_t)c->glyph) * 16777619u;
+        h = (h ^ c->fg) * 16777619u;
+        h = (h ^ c->bg) * 16777619u;
+    }
+    if (rt->cur_enabled > 0 && rt->cur_blink_on && rt->cur_y == cy)
+        h = (h ^ (uint32_t)(rt->cur_x * 4 + rt->cur_enabled + 1)) * 16777619u;
+    rt->tsig[cy] = h; rt->tsig_ok[cy] = 1;
+    return h;
+}
+
+static uint32_t row_signature(RunCtx *rt, int vy) {
+    const uint32_t *g = (const uint32_t *)(rt->gfx + (size_t)vy * rt->screen_w * 4);
+    uint32_t h = 2166136261u;
+    for (int x = 0; x < rt->screen_w; x++) h = (h ^ g[x]) * 16777619u;
+    return h * 31u + text_row_sig(rt, vy / FONT_H);
+}
+
 void runtime_present(RunCtx *rt) {
     // software mouse pointer: remember where it was drawn so both spots get repainted when it moves
     int mx, my; uint8_t mb;
@@ -367,6 +395,14 @@ void runtime_present(RunCtx *rt) {
     }
 
     if (!rt->any_dirty) return;
+
+    memset(rt->tsig_ok, 0, sizeof(rt->tsig_ok));
+    for (int vy = 0; vy < rt->screen_h; vy++) {
+        if (!rt->full_dirty && !rt->vm_dirty[vy]) continue;
+        uint32_t sg = row_signature(rt, vy);
+        if (!rt->full_dirty && sg == rt->row_sig[vy]) rt->vm_dirty[vy] = 0;   // identical to what is on screen
+        rt->row_sig[vy] = sg;
+    }
 
     const int fw = (int)rt->fb.width, fh = (int)rt->fb.height;
     int cached = -1;
