@@ -53,7 +53,7 @@ void timer_wait_until_us(uint64_t t) {
     for (;;) {
         uint64_t now = timer_us();
         if (now >= t) return;
-        if (t - now > 1500) cpu_halt();   // wakes on the next 1 ms tick
+        if (t - now > 250) cpu_halt();    // sleep until the next 1 ms tick; only spin the last ~0.25 ms
         // else spin for the tail
     }
 }
